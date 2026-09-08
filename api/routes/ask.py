@@ -1,9 +1,7 @@
-
 from fastapi import APIRouter
 
 from api.schemas.ask import AskRequest
 from orchestration.pipeline import RetailIntelligencePipeline
-
 
 router = APIRouter()
 
@@ -16,29 +14,25 @@ def ask_question(request: AskRequest):
     Process a retail intelligence question.
     """
 
-    # ---------------------------------------------------------
-    # Run the complete intelligence pipeline
-    # ---------------------------------------------------------
-
+    # Run complete pipeline
     result = pipeline.run(request.question)
 
-    # ---------------------------------------------------------
-    # Get root cause analysis
-    # ---------------------------------------------------------
+    # -----------------------------------------
+    # Extract root cause
+    # -----------------------------------------
 
     root_cause_analysis = result.get(
         "root_cause_analysis",
         {}
     )
 
-    # Get the top potential root cause
     root_cause = root_cause_analysis.get(
         "top_potential_cause"
     )
 
-    # ---------------------------------------------------------
-    # Get retrieval results
-    # ---------------------------------------------------------
+    # -----------------------------------------
+    # Extract retrieval data
+    # -----------------------------------------
 
     retrieval = result.get(
         "retrieval",
@@ -50,10 +44,6 @@ def ask_question(request: AskRequest):
         {}
     )
 
-    # ---------------------------------------------------------
-    # Get SQL data
-    # ---------------------------------------------------------
-
     sql_result = retrieval_results.get(
         "sql",
         {}
@@ -64,18 +54,18 @@ def ask_question(request: AskRequest):
         {}
     )
 
-    # ---------------------------------------------------------
-    # Get Calculation Trace
-    # ---------------------------------------------------------
+    # -----------------------------------------
+    # Calculation trace
+    # -----------------------------------------
 
     calculation_trace = result.get(
         "calculation_trace",
         []
     )
 
-    # ---------------------------------------------------------
-    # Get evidence
-    # ---------------------------------------------------------
+    # -----------------------------------------
+    # Evidence
+    # -----------------------------------------
 
     evidence = []
 
@@ -84,27 +74,30 @@ def ask_question(request: AskRequest):
             "evidence",
             []
         )
-        
-        # neu add for validation------------------------------------------------
-        validation = result.get(
-            "validation",
-            {}
-            )
-        
-        #Evidence-------------------------------------------------------------
-        evidence_package = result.get(
-            "evidence_package",
-            {}
-            )
-        #explanation-----------------------------------------------------------
-        explanation = result.get(
-            "explanation",
-            {}
-            )
 
-    # ---------------------------------------------------------
-    # Return API response
-    # ---------------------------------------------------------
+    # -----------------------------------------
+    # IMPORTANT:
+    # Always initialize these values
+    # -----------------------------------------
+
+    validation = result.get(
+        "validation",
+        {}
+    )
+
+    evidence_package = result.get(
+        "evidence_package",
+        {}
+    )
+
+    explanation = result.get(
+        "explanation",
+        {}
+    )
+
+    # -----------------------------------------
+    # Final API response
+    # -----------------------------------------
 
     return {
         "answer": "Question processed successfully.",
@@ -118,11 +111,10 @@ def ask_question(request: AskRequest):
         "evidence": evidence,
 
         "analysis": result,
-        
+
         "validation": validation,
-        
+
         "evidence_package": evidence_package,
-        
+
         "explanation": explanation,
     }
-
