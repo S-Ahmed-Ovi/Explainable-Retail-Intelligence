@@ -1,12 +1,4 @@
-# Explainable Retail Intelligence — Ovi's Delivery (Data & Calculation Engineer)
-
-This package is my (Ovi's) half of the Explainable Retail Intelligence
-GraphRAG platform, per the Task Distribution companion document: everything
-below the GraphRAG Intelligence Layer — data, calculation, lineage, and
-graph construction. It covers Phases 1, 2, 3, 5, 7 and 8 of my ownership
-area from the architecture document's development plan.
-
-## What's in this zip
+# Explainable Retail Intelligence 
 
 ```
 db_project/          The existing, already-built DB connection layer
