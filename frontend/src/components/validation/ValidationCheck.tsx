@@ -10,7 +10,7 @@ export default function ValidationCheck({
   showMessage?: boolean
 }) {
   const status = (check.status || '').toLowerCase()
-  const label = check.label || check.name || 'Check'
+  const label = check.label || check.name || check.check || 'Check'
 
   const config =
     status === 'passed'
@@ -28,7 +28,9 @@ export default function ValidationCheck({
       <Icon size={16} className={`mt-0.5 shrink-0 ${config.color}`} />
       <div>
         <span className="text-slate-700">{titleCase(label)}</span>
-        {showMessage && check.message && <p className="text-xs text-slate-400">{check.message}</p>}
+        {showMessage && check.message && (
+          <p className="text-xs text-slate-400">{check.message}</p>
+        )}
       </div>
     </li>
   )

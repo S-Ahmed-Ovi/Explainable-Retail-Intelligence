@@ -69,6 +69,11 @@ export interface RootCauseAnalysis {
 }
 
 export interface ValidationCheck {
+<<<<<<< HEAD
+  // Backend contract: the check's display name is sent under "check".
+  check?: string
+=======
+>>>>>>> origin/main
   name?: string
   label?: string
   status?: 'passed' | 'warning' | 'failed' | string
