@@ -1,0 +1,137 @@
+# =========================
+# Environment & Secrets
+# =========================
+.env
+.env.*
+!.env.example
+*.env
+
+# API keys / credentials
+*.pem
+*.key
+secrets/
+credentials/
+*.secret
+
+# =========================
+# Python
+# =========================
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+
+# Virtual environments
+.venv/
+venv/
+env/
+ENV/
+
+# Packaging
+build/
+dist/
+*.egg-info/
+.eggs/
+
+# =========================
+# Testing / Coverage
+# =========================
+.pytest_cache/
+.coverage
+.coverage.*
+htmlcov/
+.tox/
+.nox/
+.mypy_cache/
+.ruff_cache/
+
+# =========================
+# Logs
+# =========================
+*.log
+logs/
+
+# =========================
+# Project Runtime Data
+# =========================
+storage/*
+!storage/.gitkeep
+
+cache/
+caches/
+tmp/
+temp/
+
+# Report/cache generated files
+graph_rag/report_cache/*
+!graph_rag/report_cache/.gitkeep
+
+# Vector indexes / generated embeddings
+*.pkl
+*.pickle
+*.faiss
+*.index
+*.bin
+
+# =========================
+# Databases
+# =========================
+*.db
+*.sqlite
+*.sqlite3
+
+# =========================
+# Node / Frontend
+# =========================
+frontend/node_modules/
+node_modules/
+
+frontend/dist/
+frontend/.vite/
+
+# Vite
+.vite/
+
+# =========================
+# TypeScript
+# =========================
+*.tsbuildinfo
+
+# =========================
+# IDE / Editors
+# =========================
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# =========================
+# OS
+# =========================
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# =========================
+# Docker
+# =========================
+docker-compose.override.yml
+
+# =========================
+# Jupyter
+# =========================
+.ipynb_checkpoints/
+
+# =========================
+# Local data exports
+# =========================
+*.csv
+*.xlsx
+*.xls
+*.parquet
+
+# =========================
+# Generated documentation / reports
+# =========================
+*.pdf
+reports/

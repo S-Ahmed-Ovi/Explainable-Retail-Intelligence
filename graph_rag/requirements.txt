@@ -1,0 +1,25 @@
+# graph_rag (the data-intelligence layer) — Data Intelligence Layer requirements.
+# db_project's own requirements are included since it's vendored/reused as
+# a dependency, never re-implemented (Architectural Rule #2).
+
+# Core
+pandas>=2.0
+numpy>=1.24
+sqlalchemy>=2.0
+
+# db_project SQL drivers (install only the dialects you actually connect to)
+psycopg2-binary   # PostgreSQL
+pymysql           # MySQL / MariaDB
+# pyodbc          # SQL Server (needs system ODBC driver too)
+# sqlite: no driver needed, built into Python
+
+# db_project file ingestion
+openpyxl          # Excel (.xlsx)
+pyarrow           # Parquet
+
+# Knowledge graph (optional — graph_rag falls back to a local JSON graph
+# store automatically if this isn't installed or Neo4j isn't reachable)
+neo4j>=5.0
+
+# Tests
+pytest>=7.0

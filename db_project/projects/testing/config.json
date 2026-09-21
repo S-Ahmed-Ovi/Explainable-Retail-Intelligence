@@ -1,0 +1,16 @@
+{
+  "project_id": "testing",
+  "sources": {
+    "Retail Shop MySQL": {
+      "dialect": "mysql",
+      "host": "127.0.0.1",
+      "port": 3306,
+      "database": "retail_shop",
+      "username": "root",
+      "password": "",
+      "ssl": false,
+      "connect_timeout": 30,
+      "kind": "sql"
+    }
+  }
+}
