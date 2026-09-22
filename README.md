@@ -356,6 +356,3 @@ particular store/SKU. See `SYSTEM_STATUS.md` for how it's wired and why.
   app — and that fallback is always reported honestly via
   `GET /health/system`, never silently upgraded to "PASS".
 
-See `SYSTEM_STATUS.md` for exactly what was code-verified versus
-live-verified in the most recent backend audit pass, and `AUDIT_PHASE_1.md`
-for the original findings that pass responded to.
