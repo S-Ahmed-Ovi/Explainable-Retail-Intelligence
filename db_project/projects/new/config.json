@@ -1,0 +1,16 @@
+{
+  "project_id": "new",
+  "sources": {
+    "test": {
+      "dialect": "mysql",
+      "host": "127.0.0.1",
+      "port": 3306,
+      "database": "retail",
+      "username": "root",
+      "password": "",
+      "ssl": false,
+      "connect_timeout": 30,
+      "kind": "sql"
+    }
+  }
+}

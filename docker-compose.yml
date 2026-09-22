@@ -1,0 +1,37 @@
+# Real Neo4j for this project. This sandbox's network egress allowlist
+# blocks debian.neo4j.com / Docker Hub, so the audit fixes in
+# graph_rag/lineage/graph_builder.py could only be code-verified here, not
+# run against a live database. On your own machine, with Docker installed:
+#
+#   docker compose up -d
+#   # then, with GRAPH_RAG_NEO4J_PASSWORD=retail_dev_pw (matches below):
+#   pytest graph_rag/tests -k neo4j -v
+#   curl -s http://localhost:8000/health/system | python -m json.tool
+#
+# and health/system's "neo4j" block should report status "connected" and
+# mode "neo4j" instead of "fallback_json" -- that's the actual proof the
+# live integration works, not just that this file exists.
+
+services:
+  neo4j:
+    image: neo4j:5.24-community
+    container_name: eri-neo4j
+    ports:
+      - "7474:7474"   # browser UI
+      - "7687:7687"   # bolt
+    environment:
+      - NEO4J_AUTH=neo4j/retail_dev_pw
+      - NEO4J_PLUGINS=[]
+      - NEO4J_dbms_security_procedures_unrestricted=apoc.*
+    volumes:
+      - neo4j_data:/data
+      - neo4j_logs:/logs
+    healthcheck:
+      test: ["CMD", "cypher-shell", "-u", "neo4j", "-p", "retail_dev_pw", "RETURN 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  neo4j_data:
+  neo4j_logs:

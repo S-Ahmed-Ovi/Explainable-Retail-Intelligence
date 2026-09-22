@@ -1,0 +1,50 @@
+# Explainable Retail Intelligence -- combined requirements
+# (Data & Calculation side + GraphRAG Intelligence & API side)
+
+# --- API / Application Layer ---
+fastapi>=0.110
+uvicorn[standard]>=0.27
+pydantic>=2.0
+python-dotenv>=1.0
+groq>=0.11                 # Groq explanation generation (llm/explainer.py)
+python-multipart>=0.0.9    # required by FastAPI's UploadFile (api/routes/sources.py)
+
+# --- Data Intelligence Layer ---
+pandas>=2.0
+numpy>=1.24
+sqlalchemy>=2.0
+
+# db_project SQL drivers -- install only the dialects you actually connect to
+psycopg2-binary   # PostgreSQL
+pymysql           # MySQL / MariaDB
+# pyodbc          # SQL Server (needs a system ODBC driver too)
+# sqlite: no driver needed, built into Python
+
+# db_project NoSQL driver
+pymongo>=4.0      # MongoDB
+
+# db_project file ingestion (CSV/XLSX/JSON/Parquet uploads)
+openpyxl
+pyarrow
+
+# db_project secure-tunnel connectivity (SSH bastion)
+sshtunnel>=0.4
+paramiko>=3.0
+
+# db_project NoSQL/Mongo driver check (pymongo above); WireGuard/OpenVPN
+# customer-VPN connectivity uses the `wg`/`openvpn` system binaries, not pip.
+
+# Knowledge graph (optional -- graph_rag falls back to a local JSON graph
+# store automatically if this isn't installed or Neo4j isn't reachable)
+neo4j>=5.0
+
+# Vector store -- real embeddings (TF-IDF -> Truncated SVD / LSA) + cosine
+# similarity for semantic retrieval over business rules / data dictionary
+# (retrieval/vector/). No network model download required (works offline),
+# unlike sentence-transformers/OpenAI embeddings, which is a deliberate
+# choice for this deployment -- see retrieval/vector/embeddings.py.
+scikit-learn>=1.3
+joblib>=1.3
+
+# Tests
+pytest>=7.0
