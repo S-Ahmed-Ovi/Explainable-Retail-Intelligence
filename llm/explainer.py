@@ -1,4 +1,3 @@
-
 import os
 
 from typing import Any, Optional
@@ -50,9 +49,17 @@ class LLMExplainer:
                     api_key=self.api_key
                 )
 
+        # "llama-3.3-70b-versatile" was Groq's production default when this
+        # was first written, but Groq deprecated and shut it down on
+        # 08/16/2026 (see console.groq.com/docs/deprecations) -- requests to
+        # it now fail with a 404 model_not_found error, so every explanation
+        # silently fell back to the deterministic writer below. Groq's own
+        # recommended replacement is "openai/gpt-oss-120b", a current
+        # production model (console.groq.com/docs/models). GROQ_MODEL in
+        # .env still overrides this if a different model is preferred.
         self.model = os.getenv(
             "GROQ_MODEL",
-            "llama-3.3-70b-versatile",
+            "openai/gpt-oss-120b",
         )
 
     # =========================================================
@@ -602,4 +609,4 @@ class LLMExplainer:
             "explanation": fallback,
             "prompt": prompt,
         }
-
+        

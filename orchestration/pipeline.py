@@ -100,6 +100,49 @@ class RetailIntelligencePipeline:
         print("Detected intent:", intent)
 
         # ---------------------------------------------------------
+        # Step 2b: Casual conversation short-circuit.
+        #
+        # Greetings / thanks / "who are you?" get a direct reply. This
+        # returns BEFORE entity extraction (which can consult the product
+        # catalog), query planning and retrieval, so no SQL, graph or
+        # vector query, root-cause analysis or calculation ever runs.
+        # ---------------------------------------------------------
+
+        if intent == "casual_conversation":
+
+            print("[STEP 2b] Casual conversation -- answering directly, no retrieval.")
+
+            reply = self._casual_response(question)
+
+            return {
+                "question": question,
+                "intent": intent,
+                "entities": {
+                    "store": None, "product": None, "products": None,
+                    "date_range": None, "metric": None, "rank": None,
+                },
+                "query_plan": {
+                    "intent": intent, "entities": {}, "sources": [], "status": "skipped",
+                },
+                "retrieval": {"sources_used": [], "results": {}},
+                "calculation_trace": [],
+                "root_cause_analysis": {"status": "not_required", "top_potential_cause": None},
+                "validation": {"status": "skipped", "intent": intent},
+                "evidence_package": {"intent": intent, "facts": [], "calculations": []},
+                "explanation": {
+                    "explanation": reply,
+                    "source": "conversation",
+                },
+                "answer_view": {
+                    "intent": intent, "status": "answered",
+                    "badge": {"label": "Conversation", "tone": "neutral"},
+                    "headline": reply,
+                    "scope": {}, "metric_cards": [], "table": None, "chart": None,
+                    "data_gaps": None, "diagnosis": None, "notes": [],
+                },
+            }
+
+        # ---------------------------------------------------------
         # Step 3: Extract entities
         # ---------------------------------------------------------
 
@@ -299,6 +342,37 @@ class RetailIntelligencePipeline:
                 )
 
         # ---------------------------------------------------------
+        # Step 6b-2: For a sales-improvement question, fold in the
+        # calculation engine's estimated lost-sales figures IF the
+        # calculation trace already produced them (same source and same
+        # "read, never recompute" rule as above). If they are absent
+        # nothing is added and the answer says lost-sales evidence was
+        # not available.
+        # ---------------------------------------------------------
+
+        if intent == "sales_improvement":
+
+            engine_steps_by_metric = {
+                step.get("metric"): step
+                for step in calculation_trace
+                if step.get("source") == "calculation_engine"
+            }
+
+            for metric_name, key in (
+                ("LostSalesValue", "lost_sales_value"),
+                ("LostSalesVolume", "lost_sales_volume"),
+            ):
+                step = engine_steps_by_metric.get(metric_name)
+                if step is not None and step.get("result") is not None:
+                    sql_data[key] = step["result"]
+                    sql_data[key + "_basis"] = (
+                        "derived/calculated: calculation engine "
+                        f"({step.get('business_rule')}), "
+                        f"{step.get('n_records')} record(s), "
+                        f"{step.get('aggregation')} over the scoped period"
+                    )
+
+        # ---------------------------------------------------------
         # Step 6c: Surface per-product comparison figures for a
         # comparison question. RetrievalManager already fetched these
         # (retrieval/retriever.py, when entities["products"] names 2+
@@ -387,10 +461,18 @@ class RetailIntelligencePipeline:
 
         print("\n[STEP 10] Generating LLM explanation...")
 
-        explanation_result = self.llm_explainer.explain(
-            question=question,
-            evidence_package=evidence_package,
-        )
+        if intent == "sales_improvement" and answer_view.get("narrative"):
+            # Recommendations are written deterministically from the retrieved
+            # evidence (answer_view) so no unsupported cause can be invented.
+            explanation_result = {
+                "explanation": answer_view["narrative"],
+                "source": "sales_improvement_evidence",
+            }
+        else:
+            explanation_result = self.llm_explainer.explain(
+                question=question,
+                evidence_package=evidence_package,
+            )
 
         print("[STEP 10] LLM explanation completed")
 
@@ -465,6 +547,121 @@ class RetailIntelligencePipeline:
         r"\bquantity (?:sold|of)\b|\bhow many units\b|\bhow many did\b"
     )
 
+    # ---- sales-improvement (advice-seeking) questions ----
+    _IMPROVE_VERBS = (
+        r"(?:improv(?:e|ing)|increas(?:e|ing)|boost(?:ing)?|grow(?:ing)?|rais(?:e|ing)|"
+        r"maximi[sz](?:e|ing)|enhanc(?:e|ing)|lift(?:ing)?)"
+    )
+    _SALES_IMPROVEMENT_RES = (
+        # "how can I increase sales", "what should I do to improve revenue",
+        # "what actions can improve sales" -- an asking/advice word, then an
+        # improve verb, then sales/revenue (in that order, so "which product
+        # increased its sales" / "how did sales grow" do not match).
+        re.compile(
+            r"\b(?:how|what|which|where|ways?|actions?|steps?|ideas?|strateg\w+|tips?|"
+            r"recommend\w*|suggest\w*|should|could|can|need|want|to)\b.*\b" + _IMPROVE_VERBS +
+            r"\b.*\b(?:sales|revenue|turnover)\b"
+        ),
+        # "what are my biggest sales opportunities?"
+        re.compile(r"\b(?:sales|revenue|growth)\s+opportunit\w*\b|\bopportunit\w*\b.*\b(?:sales|revenue|growth)\b"),
+        # "what should I improve in Store 101?", "how can we improve", "how to improve"
+        re.compile(r"\b(?:how|what|where|which)\b.*\b(?:should|can|could|would|do|to)\s+(?:i|we)?\s*improve\b"),
+        # "how can I get more sales?", "how do I get more revenue?" -- "get"
+        # is not in _IMPROVE_VERBS (it's too generic on its own: "how can I
+        # get sales data" isn't advice-seeking), so it only counts alongside
+        # "more" naming the metric directly.
+        re.compile(r"\bget\s+more\b.*\b(?:sales|revenue|customers|business)\b"),
+    )
+    _NOUN_USE_RE = re.compile(r"\b(?:increase|improvement|growth|rise|decrease|drop|decline)\s+(?:in|of)\b")
+
+    def _is_sales_improvement_question(self, question_lower: str) -> bool:
+        if re.search(r"\bwhy\b", question_lower) or self._NOUN_USE_RE.search(question_lower):
+            return False
+        return any(rx.search(question_lower) for rx in self._SALES_IMPROVEMENT_RES)
+
+    # ---- casual conversation ----
+    # Alternatives are matched against the WHOLE normalised message
+    # (lower-cased, punctuation and apostrophes removed).
+    _CASUAL_PHRASES = (
+        r"hi(?: there)?", r"hello(?: there)?", r"hey(?: there)?", r"hiya", r"howdy", r"greetings",
+        r"good (?:morning|afternoon|evening|night|day)",
+        r"how are you(?: doing)?(?: today)?", r"how do you do", r"how is it going", r"hows it going",
+        r"hows everything", r"whats up",
+        r"nice to meet you", r"pleased to meet you",
+        r"thank you(?: so much| very much)?", r"thanks(?: a lot| so much| a bunch)?", r"thx", r"many thanks",
+        r"you are welcome", r"youre welcome", r"no problem",
+        r"who are you", r"what are you", r"what is your name", r"whats your name",
+        r"what can you do", r"what do you do", r"what can you help me with", r"what can you help with",
+        r"how can you help(?: me)?", r"can you help(?: me)?", r"could you help(?: me)?",
+        r"are you there", r"are you (?:ready|available)",
+        r"please", r"again", r"friend", r"assistant", r"bot",
+    )
+    _CASUAL_RE = re.compile(r"(?:(?:" + "|".join(_CASUAL_PHRASES) + r")\b\s*)+")
+
+    # (kind, substrings) -- first match wins, so the more specific
+    # questions ("what can you do") beat the plain greeting they may contain.
+    _CASUAL_KINDS = (
+        ("capabilities", ("what can you do", "what do you do", "help me with", "help with", "how can you help")),
+        ("identity", ("who are you", "what are you", "your name")),
+        ("help", ("can you help", "could you help")),
+        ("thanks", ("thank", "thx")),
+        ("welcome", ("welcome", "no problem")),
+        ("nice_to_meet", ("nice to meet", "pleased to meet")),
+        ("how_are_you", ("how are you", "how do you do", "how is it going", "hows it going",
+                         "hows everything", "whats up")),
+        ("presence", ("are you there", "are you ready", "are you available")),
+        ("morning", ("good morning",)),
+        ("afternoon", ("good afternoon",)),
+        ("evening", ("good evening",)),
+        ("night", ("good night",)),
+        ("day", ("good day",)),
+    )
+
+    _CASUAL_RESPONSES = {
+        "greeting": "Hi! I'm your Retail Intelligence Analyst. How can I help you analyze your sales data?",
+        "morning": "Good morning! How can I help you with your retail data today?",
+        "afternoon": "Good afternoon! How can I help you with your retail data today?",
+        "evening": "Good evening! How can I help you with your retail data today?",
+        "day": "Good day! How can I help you with your retail data today?",
+        "night": "Good night! Come back any time you'd like to explore your retail data.",
+        "how_are_you": "I'm doing well! I'm ready to help you analyze your retail data.",
+        "thanks": "You're welcome! Let me know if you'd like to explore your sales data.",
+        "welcome": "Glad I could help! Let me know if you'd like to explore your sales data.",
+        "nice_to_meet": "Nice to meet you too! I'm your Retail Intelligence Analyst. What would you like to know about your sales data?",
+        "identity": (
+            "I'm your Retail Intelligence Analyst. I answer questions about your sales data "
+            "and show the evidence behind each answer."
+        ),
+        "capabilities": (
+            "I can help analyze sales, products, revenue, store performance, availability, "
+            "lost sales, trends, and potential sales-improvement opportunities."
+        ),
+        "help": (
+            "Of course! I can help analyze sales, products, revenue, store performance, availability, "
+            "lost sales, and trends. What would you like to know?"
+        ),
+        "presence": "Yes, I'm here! What would you like to know about your retail data?",
+    }
+
+    @staticmethod
+    def _casual_normalize(question: str) -> str:
+        text = question.lower().replace("\u2019", "'").replace("'", "")
+        text = re.sub(r"[^a-z\s]", " ", text)
+        return re.sub(r"\s+", " ", text).strip()
+
+    def _casual_kind(self, question: str) -> str | None:
+        """Kind of casual message, or None if the message is not purely casual."""
+        text = self._casual_normalize(question)
+        if not text or not self._CASUAL_RE.fullmatch(text):
+            return None
+        for kind, needles in self._CASUAL_KINDS:
+            if any(needle in text for needle in needles):
+                return kind
+        return "greeting"
+
+    def _casual_response(self, question: str) -> str:
+        return self._CASUAL_RESPONSES[self._casual_kind(question) or "greeting"]
+
     def detect_intent(
         self,
         question_data: dict[str, Any],
@@ -475,7 +672,16 @@ class RetailIntelligencePipeline:
         question gets only the analysis it asked for.
 
         Intents:
+        - casual_conversation     greetings / thanks / "who are you?" -> answered directly,
+                                  never reaches SQL, graph or vector retrieval
         - ranking        "which store performs worst?"
+        - best_selling_product    "best-selling product?"      -> highest total units sold
+        - least_selling_product   "which product sold least?"  -> lowest positive total units sold
+        - mid_selling_product     "products with mid-level sales?" -> products around the middle
+                                  of the product sales distribution (NOT the numeric average metric)
+        - best_revenue_product    "which product made the most revenue?" -> highest total revenue
+        - least_revenue_product   "which product made the least revenue?" -> lowest positive revenue
+        - sales_improvement       "how can I improve sales?"   -> evidence-grounded opportunities
         - diagnostic     "why did ... happen?"       -> root-cause analysis
         - lost_sales     "estimated lost sales value"
         - osa            "on-shelf availability / out of stock / stock level"
@@ -493,9 +699,135 @@ class RetailIntelligencePipeline:
             "normalized_question"
         ].lower()
 
+        # Casual conversation ("hi", "thanks", "who are you?") is recognised
+        # before anything else so it can never reach SQL / graph / vector
+        # retrieval. Only a message that is *entirely* casual matches, so
+        # "hi, which product sold the most?" is still an analytical question.
+        if self._casual_kind(question) is not None:
+            return "casual_conversation"
+
         # Ranking must be detected first: it ranks *every* store.
         if self._is_ranking_question(question):
             return "ranking"
+
+        # ---------------------------------------------------------
+        # Best-selling product
+        # "best sales product" means the product with the
+        # highest total units sold.
+        # ---------------------------------------------------------
+        best_selling_product_patterns = [
+            "best sales product",
+            "best-selling product",
+            "best selling product",
+            "top selling product",
+            "top-selling product",
+            "highest selling product",
+            "product sold the most",
+            "which product sold the most",
+            "what product sold the most",
+            "which product has the highest sales",
+            "which product has the most sales",
+            "product with the highest sales",
+        ]
+        if any(pattern in question for pattern in best_selling_product_patterns):
+            return "best_selling_product"
+
+        # ---------------------------------------------------------
+        # Least-selling product
+        # Means: the product with the lowest total units sold.
+        # ---------------------------------------------------------
+        least_selling_product_patterns = [
+            "least selling product",
+            "least-selling product",
+            "lowest selling product",
+            "lowest-selling product",
+            "worst selling product",
+            "worst-selling product",
+            "product sold the least",
+            "which product sold the least",
+            "what product sold the least",
+            "which product has the lowest sales",
+            "which product has the least sales",
+            "product with the lowest sales",
+        ]
+        if any(pattern in question for pattern in least_selling_product_patterns):
+            return "least_selling_product"
+
+        # ---------------------------------------------------------
+        # Mid-selling product
+        # Means: products in the middle of the product sales
+        # distribution. "average sales" here is NOT the numeric
+        # average metric.
+        # ---------------------------------------------------------
+        mid_selling_product_patterns = [
+            "mid selling product",
+            "mid-selling product",
+            "middle selling product",
+            "middle-selling product",
+            "mid sales product",
+            "middle sales product",
+            "products with mid sales",
+            "products with middle sales",
+            "products in the middle range of sales",
+            "middle range sales",
+            "mid-level sales",
+            "mid level sales",
+            "average selling products",
+            "products with average sales",
+        ]
+        if any(pattern in question for pattern in mid_selling_product_patterns):
+            return "mid_selling_product"
+
+        # ---------------------------------------------------------
+        # Best-revenue product
+        # Means: the product with the highest total revenue.
+        # Must come BEFORE the generic _REVENUE_RE check below.
+        # ---------------------------------------------------------
+        best_revenue_product_patterns = [
+            "best revenue product",
+            "best-revenue product",
+            "highest revenue product",
+            "highest-revenue product",
+            "top revenue product",
+            "top-revenue product",
+            "product with the highest revenue",
+            "product that generated the most revenue",
+            "which product generated the most revenue",
+            "what product generated the most revenue",
+            "product with the most revenue",
+        ]
+        if any(pattern in question for pattern in best_revenue_product_patterns):
+            return "best_revenue_product"
+
+        # ---------------------------------------------------------
+        # Least-revenue product
+        # Means: the product with the lowest positive revenue.
+        # ---------------------------------------------------------
+        least_revenue_product_patterns = [
+            "lowest revenue product",
+            "lowest-revenue product",
+            "least revenue product",
+            "least-revenue product",
+            "bottom revenue product",
+            "bottom-revenue product",
+            "product with the lowest revenue",
+            "product that generated the least revenue",
+            "which product generated the least revenue",
+            "what product generated the least revenue",
+            "product with the least revenue",
+        ]
+        if any(pattern in question for pattern in least_revenue_product_patterns):
+            return "least_revenue_product"
+
+        # ---------------------------------------------------------
+        # Sales improvement ("how can I increase sales?",
+        # "what should I improve in Store 101?").
+        # Advice-seeking questions, NOT change / revenue / analytical
+        # lookups. "why ..." questions and "the increase in sales" style
+        # questions are left to the diagnostic / sales_change logic.
+        # ---------------------------------------------------------
+        if self._is_sales_improvement_question(question):
+            return "sales_improvement"
 
         # ---------------------------------------------------------
         # Diagnostic / root-cause ("why ...")
@@ -913,10 +1245,18 @@ class RetailIntelligencePipeline:
         sources = []
 
         # ---------------------------------------------------------
+        # Casual conversation -- no retrieval at all
+        # ---------------------------------------------------------
+
+        if intent == "casual_conversation":
+
+            pass
+
+        # ---------------------------------------------------------
         # Ranking
         # ---------------------------------------------------------
 
-        if intent == "ranking":
+        elif intent == "ranking":
 
             sources.append("sql")
 
@@ -967,6 +1307,9 @@ class RetailIntelligencePipeline:
         elif intent in (
             "osa", "lost_sales", "trend", "quantity",
             "sales_change", "revenue", "product_list",
+            "best_selling_product", "least_selling_product",
+            "mid_selling_product", "best_revenue_product", "least_revenue_product",
+            "sales_improvement",
         ):
 
             sources.append("sql")

@@ -80,6 +80,24 @@ class SQLRetriever:
         the lookup to a single product -- previously this parameter
         didn't exist at all, so a question naming a specific product
         silently returned the whole chain's numbers instead.
+
+        `intent == "best_selling_product"` ("what is the best sales
+        product?") returns the product with the highest total UNITS sold
+        (qty_sold) -- see _retrieve_best_selling_product().
+
+        The other product-performance intents are handled by
+        _retrieve_product_performance():
+          least_selling_product  lowest positive total units sold
+          mid_selling_product    products in the middle of the units distribution
+          best_revenue_product   highest total revenue
+          least_revenue_product  lowest positive total revenue
+
+        `intent == "sales_improvement"` ("how can I improve sales?") is
+        handled by _retrieve_sales_improvement(): it reuses
+        _retrieve_from_report() for the base sales/revenue/availability
+        figures for the scope, then adds declining-product and
+        worst-performing-store signals -- read from the same real data,
+        nothing invented or hardcoded.
         """
         project_id, source_name = resolve_default_source(self._project_id, self._source_name)
 
@@ -103,6 +121,17 @@ class SQLRetriever:
         try:
             if rank:
                 return self._retrieve_ranking(project_id, source_name, metric=metric, rank=rank, product=product)
+            if intent == "best_selling_product":
+                return self._retrieve_best_selling_product(project_id, source_name, store=store, metric=metric)
+            if intent in (
+                "least_selling_product", "mid_selling_product",
+                "best_revenue_product", "least_revenue_product",
+            ):
+                return self._retrieve_product_performance(
+                    project_id, source_name, store=store, metric=metric, intent=intent
+                )
+            if intent == "sales_improvement":
+                return self._retrieve_sales_improvement(project_id, source_name, store=store, metric=metric)
             return self._retrieve_from_report(
                 project_id, source_name, store=store, metric=metric, product=product, intent=intent
             )
@@ -356,10 +385,324 @@ class SQLRetriever:
             envelope["previous_period_range"] = [periods[-2], periods[-2]]
 
         # ---- measured availability: only for questions that need it ----
-        if intent in ("osa", "diagnostic") or metric in _AVAILABILITY_METRICS:
+        if intent in ("osa", "diagnostic", "sales_improvement") or metric in _AVAILABILITY_METRICS:
             envelope["availability"] = self._availability(result, store, product, sales)
 
         return envelope
+
+    # ------------------------------------------------------------------
+    # Best-selling product path -- "What is the best sales product?"
+    #
+    # "Best sales product" = the product with the highest TOTAL UNITS SOLD
+    # (qty_sold), summed over every period in scope. It is deliberately NOT
+    # ranked by revenue / price: a cheap, high-volume item must beat an
+    # expensive, low-volume one.
+    #
+    # This reuses _retrieve_from_report() -- which already groups the
+    # canonical sales frame (_sales_frame) by SKU, sums qty_sold, maps
+    # SKU -> product_name from products_df and sorts by
+    # (units desc, sku asc) -- instead of duplicating that aggregation.
+    # Store scoping is applied by that same call, before the SKU grouping.
+    # ------------------------------------------------------------------
+    def _retrieve_best_selling_product(
+        self,
+        project_id: str,
+        source_name: str,
+        store: Optional[str],
+        metric: Optional[str],
+    ) -> dict[str, Any]:
+        base = self._retrieve_from_report(
+            project_id, source_name, store=store, metric=metric, product=None, intent="best_selling_product"
+        )
+
+        # not-configured / empty / error style payloads pass through in the
+        # project's normal format (never crash, never invent numbers).
+        if base.get("status") != "live":
+            return base
+
+        base_data = base.get("data") or {}
+        products = base_data.get("products") or []
+
+        # Only products that actually sold something can be "best selling".
+        ranking = [
+            {
+                "sku": p["sku"],
+                "product_name": p.get("product_name") or p["sku"],  # keep SKU if no name is available
+                "units": p["units"],
+            }
+            for p in products
+            if p.get("units") is not None and pd.notna(p["units"]) and p["units"] > 0
+        ]
+
+        if not ranking:
+            return self._empty(
+                store, metric, project_id, source_name,
+                "No product-level sales data is available for this scope.",
+            )
+
+        best = ranking[0]  # already sorted by units desc, sku asc
+
+        data: dict[str, Any] = {
+            "metric_name": "units_sold",
+            "best_product": dict(best),
+            "best_product_sku": best["sku"],
+            "best_product_name": best["product_name"],
+            "best_product_units": best["units"],
+            "n_products": len(ranking),
+            "total_units_all_products": base_data.get("total_units_all_periods"),
+            "ranking": ranking,
+            "period_start": base_data.get("first_period"),
+            "period_end": base_data.get("last_period"),
+        }
+
+        return {
+            "source": "sql",
+            "store": store,
+            "metric": metric,
+            "data": data,
+            "status": "live",
+            "project_id": project_id,
+            "source_name": source_name,
+        }
+
+    # ------------------------------------------------------------------
+    # Product-performance paths (everything except best_selling_product,
+    # which keeps its own method above):
+    #
+    #   least_selling_product  lowest POSITIVE total units sold
+    #   mid_selling_product    products whose total units fall between the
+    #                          25th and 75th percentile of all products'
+    #                          total units (needs at least 3 products)
+    #   best_revenue_product   highest total revenue
+    #   least_revenue_product  lowest POSITIVE total revenue
+    #
+    # Like the best-selling path this reuses _retrieve_from_report(), whose
+    # data["products"] is already grouped by SKU from the canonical sales
+    # frame (store filter applied first, product names from products_df).
+    # Nothing is hardcoded or invented; ties are broken by SKU ascending.
+    # ------------------------------------------------------------------
+    def _retrieve_product_performance(
+        self,
+        project_id: str,
+        source_name: str,
+        store: Optional[str],
+        metric: Optional[str],
+        intent: str,
+    ) -> dict[str, Any]:
+        base = self._retrieve_from_report(
+            project_id, source_name, store=store, metric=metric, product=None, intent=intent
+        )
+
+        # not-configured / empty / error payloads pass through unchanged.
+        if base.get("status") != "live":
+            return base
+
+        base_data = base.get("data") or {}
+        rows = [
+            {
+                "sku": p["sku"],
+                "product_name": p.get("product_name") or p["sku"],  # keep SKU if no name
+                "units": p["units"],
+                "revenue": p.get("revenue"),
+            }
+            for p in (base_data.get("products") or [])
+            if p.get("units") is not None and pd.notna(p["units"]) and p["units"] > 0
+        ]
+
+        if not rows:
+            return self._empty(
+                store, metric, project_id, source_name,
+                "No product-level sales data is available for this scope.",
+            )
+
+        def envelope(data: dict[str, Any]) -> dict[str, Any]:
+            data.setdefault("period_start", base_data.get("first_period"))
+            data.setdefault("period_end", base_data.get("last_period"))
+            return {
+                "source": "sql", "store": store, "metric": metric, "data": data,
+                "status": "live", "project_id": project_id, "source_name": source_name,
+            }
+
+        # ---------------- least-selling: lowest positive units ----------------
+        if intent == "least_selling_product":
+            ranked = sorted(rows, key=lambda r: (r["units"], r["sku"]))  # lowest first
+            ranking = [{"sku": r["sku"], "product_name": r["product_name"], "units": r["units"]} for r in ranked]
+            least = ranking[0]
+            return envelope({
+                "metric_name": "units_sold",
+                "least_product": dict(least),
+                "least_product_sku": least["sku"],
+                "least_product_name": least["product_name"],
+                "least_product_units": least["units"],
+                "n_products": len(ranking),
+                "total_units_all_products": base_data.get("total_units_all_periods"),
+                "ranking": ranking,
+            })
+
+        # ---------------- mid-selling: middle of the units distribution ----------------
+        if intent == "mid_selling_product":
+            ordered = sorted(rows, key=lambda r: (-r["units"], r["sku"]))  # highest first
+            ranking = [{"sku": r["sku"], "product_name": r["product_name"], "units": r["units"]} for r in ordered]
+            units = pd.Series([r["units"] for r in ordered], dtype="float64")
+            data: dict[str, Any] = {
+                "metric_name": "units_sold",
+                "n_products": len(ranking),
+                "median_units": float(units.median()),
+                "ranking": ranking,
+                "mid_definition": (
+                    "products whose total units sold fall between the 25th and 75th "
+                    "percentile of all products' total units sold"
+                ),
+            }
+            if len(ranking) < 3:
+                data.update({
+                    "mid_products": [], "n_mid_products": 0,
+                    "lower_bound_units": None, "upper_bound_units": None,
+                    "mid_note": "At least 3 products with sales are needed to define a middle range.",
+                })
+            else:
+                lo, hi = float(units.quantile(0.25)), float(units.quantile(0.75))
+                mid = [r for r in ranking if lo <= r["units"] <= hi]
+                data.update({
+                    "mid_products": mid, "n_mid_products": len(mid),
+                    "lower_bound_units": lo, "upper_bound_units": hi,
+                })
+            return envelope(data)
+
+        # ---------------- revenue: best / least ----------------
+        # Revenue comes only from real prices (never guessed). If no product
+        # carries a price, say so instead of ranking on nothing.
+        rev_rows = [
+            r for r in rows
+            if r["revenue"] is not None and pd.notna(r["revenue"]) and r["revenue"] > 0
+        ]
+        if not base_data.get("revenue_available") or not rev_rows:
+            return envelope({
+                "metric_name": "revenue",
+                "revenue_available": False,
+                "n_products": len(rows),
+            })
+
+        best = intent == "best_revenue_product"
+        ranked = sorted(rev_rows, key=(lambda r: (-r["revenue"], r["sku"])) if best
+                        else (lambda r: (r["revenue"], r["sku"])))
+        ranking = [
+            {"sku": r["sku"], "product_name": r["product_name"], "revenue": r["revenue"], "units": r["units"]}
+            for r in ranked
+        ]
+        top = ranking[0]
+        prefix = "best_revenue_product" if best else "least_revenue_product"
+        return envelope({
+            "metric_name": "revenue",
+            "revenue_available": True,
+            "revenue_complete": base_data.get("revenue_complete"),
+            prefix: dict(top),
+            f"{prefix}_sku": top["sku"],
+            f"{prefix}_name": top["product_name"],
+            f"{prefix}_revenue": top["revenue"],
+            "n_products": len(ranking),
+            "total_revenue": base_data.get("total_revenue"),
+            "ranking": ranking,
+        })
+
+    # ------------------------------------------------------------------
+    # Sales-improvement path -- "How can I improve sales?"
+    #
+    # Reuses _retrieve_from_report() for the base sales / revenue /
+    # availability figures for the scope (store, if named; whole chain
+    # otherwise), then adds two more evidence-only signals read from the
+    # same canonical sales frame / ranking calculation:
+    #
+    #   declining_products  products whose units sold fell from the
+    #                       previous to the current period
+    #   worst_store         the lowest-selling store (only computed when
+    #                       the question is chain-wide, i.e. no store
+    #                       was named -- a single-store question already
+    #                       has its store, so ranking other stores
+    #                       against each other doesn't apply)
+    #
+    # Nothing here is a recommendation -- it is evidence for
+    # orchestration/answer_view.py to turn into cautious, evidence-worded
+    # opportunities. No product/store/number is invented.
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _declining_products(sales: pd.DataFrame, names: dict[str, str]) -> list[dict[str, Any]]:
+        """Products whose units sold fell from the period immediately
+        before the latest one to the latest one. Empty if fewer than two
+        periods are available for this scope."""
+        periods = sorted(sales["period_start"].unique())
+        if len(periods) < 2:
+            return []
+
+        current_period, previous_period = periods[-1], periods[-2]
+        current = sales[sales["period_start"] == current_period].groupby("sku")["qty_sold"].sum()
+        previous = sales[sales["period_start"] == previous_period].groupby("sku")["qty_sold"].sum()
+
+        declining: list[dict[str, Any]] = []
+        for sku in sorted(set(current.index) | set(previous.index)):
+            cur_units = float(current.get(sku, 0.0))
+            prev_units = float(previous.get(sku, 0.0))
+            if prev_units > 0 and cur_units < prev_units:
+                declining.append({
+                    "sku": sku,
+                    "product_name": names.get(str(sku).upper()) or sku,
+                    "current_units": cur_units,
+                    "previous_units": prev_units,
+                    "change_percent": round((cur_units - prev_units) / prev_units * 100.0, 2),
+                })
+
+        declining.sort(key=lambda r: (r["change_percent"], r["sku"]))  # sharpest decline first
+        return declining
+
+    def _retrieve_sales_improvement(
+        self,
+        project_id: str,
+        source_name: str,
+        store: Optional[str],
+        metric: Optional[str],
+    ) -> dict[str, Any]:
+        base = self._retrieve_from_report(
+            project_id, source_name, store=store, metric=metric, product=None, intent="sales_improvement"
+        )
+
+        # not-configured / empty / error payloads pass through unchanged.
+        if base.get("status") != "live":
+            return base
+
+        data = base.get("data") or {}
+
+        result = report_cache.get_report(project_id, source_name)
+        sales = self._sales_frame(result)
+        if store:
+            sales = sales[sales["store_id"] == str(store)]
+
+        products_df = getattr(result, "products_df", None)
+        names: dict[str, str] = {}
+        if products_df is not None and not products_df.empty:
+            names = {
+                str(r["sku"]).upper(): str(r["product_name"])
+                for _, r in products_df.iterrows()
+                if pd.notna(r.get("product_name"))
+            }
+
+        data["declining_products"] = self._declining_products(sales, names)
+        data["top_products"] = (data.get("products") or [])[:5]
+
+        # Store-level opportunity: only when the question is chain-wide.
+        # A question already scoped to one store has nothing else to rank
+        # it against, so this reuses the existing ranking calculation only
+        # when no store was named -- never recomputed from scratch.
+        if not store:
+            try:
+                worst = self._retrieve_ranking(project_id, source_name, metric="sales", rank="worst")
+            except Exception:
+                worst = {}
+            if worst.get("status") == "live":
+                ranking = (worst.get("data") or {}).get("ranking") or []
+                if ranking:
+                    data["worst_store"] = ranking[0]
+
+        return base
 
     # ------------------------------------------------------------------
     # Comparison path -- "Compare A and B sales in Store X" needs each
@@ -602,3 +945,4 @@ class SQLRetriever:
             "project_id": project_id,
             "source_name": source_name,
         }
+        
