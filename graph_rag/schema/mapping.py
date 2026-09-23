@@ -17,6 +17,7 @@ by a human confirming the mapping, not silently propagated into calculations.
 """
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from graph_rag.metadata.store import MetadataStore, SchemaMapping
@@ -132,8 +133,23 @@ def _score_ranked(name: str, keywords: list[str]) -> tuple[float, int]:
     for rank, kw in enumerate(keywords):
         if kw == name_l:
             return 1.0, rank
+    # Partial-match tier: require the keyword to appear as a whole
+    # underscore/word-delimited token, not as a bare substring anywhere in
+    # the name. Without this, short keywords false-positive-match inside
+    # unrelated words -- "units_sold" contains "ts" (uni-TS-_sold),
+    # "class_id" contains "class" (a category keyword), "composite_id"
+    # contains "id" -- these are real observed false matches that
+    # corrupted schema mapping and broke the calculation pipeline
+    # downstream.
+    tokens = re.split(r"[^a-z0-9]+", name_l)
     for rank, kw in enumerate(keywords):
-        if kw in name_l:
+        if kw in tokens:
+            return 0.7, rank
+    # Fallback: keyword as a substring but anchored at a token boundary
+    # (handles keywords that are themselves multi-token, e.g. "sold_at").
+    for rank, kw in enumerate(keywords):
+        pattern = r"(?<![a-z0-9])" + re.escape(kw) + r"(?![a-z0-9])"
+        if re.search(pattern, name_l):
             return 0.7, rank
     return 0.0, len(keywords)
 
